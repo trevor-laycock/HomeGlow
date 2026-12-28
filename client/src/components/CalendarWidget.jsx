@@ -23,6 +23,13 @@ import MonthDayCell from './MonthDayCell.jsx';
 import ColorPickerPopover from './ColorPickerPopover.jsx';
 import EventColorPicker from './EventColorPicker.jsx';
 import { eventColorToSend } from '../utils/googleEventColors.js';
+import {
+  APPLE_EDITABLE,
+  getEditableSources,
+  getSelectableAppleCalendars,
+  isAppleType,
+  isEditableEvent,
+} from '../utils/calendarSources.js';
 import { shouldPersistSettings } from '../utils/widgetSettingsPersist';
 import { isControlHidden } from '../utils/displayControls.js';
 import {
@@ -719,6 +726,11 @@ const CalendarWidget = ({
           event_color: event.event_color || null,
           // Google's colorId behind event_color, for the event editor (#244).
           color_id: event.color_id || null,
+          // Only set for events on an editable iCloud calendar. `version` is
+          // sent back when saving, so a newer change is never overwritten.
+          can_edit: event.can_edit,
+          version: event.version,
+          is_recurring: event.is_recurring || false,
           // Cross-calendar dedup metadata (issue #125): which other calendars
           // this event was merged from — drives the pie dot in the day view.
           merged_from: Array.isArray(event.merged_from) ? event.merged_from : undefined
@@ -892,7 +904,7 @@ const CalendarWidget = ({
     if (!url) {
       setCalendarFormError(calendarForm.type === 'Google'
         ? 'Select a Google calendar before saving.'
-        : calendarForm.type === 'Apple'
+        : isAppleType(calendarForm.type)
           ? 'Select an iCloud calendar before saving.'
           : 'Calendar URL is required.');
       return;
@@ -908,12 +920,12 @@ const CalendarWidget = ({
       return;
     }
 
-    if (calendarForm.type === 'Apple' && !appleDiscoveryCredentials.appleId.trim()) {
+    if (isAppleType(calendarForm.type) && !appleDiscoveryCredentials.appleId.trim()) {
       setCalendarFormError('Apple ID is required.');
       return;
     }
 
-    if (calendarForm.type === 'Apple' && !editingCalendar && !appleDiscoveryCredentials.appPassword.trim()) {
+    if (isAppleType(calendarForm.type) && !editingCalendar && !appleDiscoveryCredentials.appPassword.trim()) {
       setCalendarFormError('App-specific password is required.');
       return;
     }
@@ -924,8 +936,8 @@ const CalendarWidget = ({
       ...calendarForm,
       name,
       url,
-      username: calendarForm.type === 'Apple' ? appleDiscoveryCredentials.appleId.trim() : username,
-      password: calendarForm.type === 'Apple' ? appleDiscoveryCredentials.appPassword.trim() : calendarForm.password,
+      username: isAppleType(calendarForm.type) ? appleDiscoveryCredentials.appleId.trim() : username,
+      password: isAppleType(calendarForm.type) ? appleDiscoveryCredentials.appPassword.trim() : calendarForm.password,
     };
 
     // Google sources are immutable in backend type validation on PATCH.
@@ -955,17 +967,11 @@ const CalendarWidget = ({
     return formatShortDateTime(date);
   };
 
-  const getGoogleSources = () => calendarSources.filter((s) => s.type === 'Google' && s.enabled);
-
-  const isGoogleEvent = (event) => {
-    if (!event) return false;
-    const src = calendarSources.find((s) => s.id === event.source_id);
-    return !!src && src.type === 'Google';
-  };
+  const editableSources = getEditableSources(calendarSources);
+  const eventDialogSource = calendarSources.find((s) => s.id === eventDialog.sourceId);
 
   const openCreateEventDialog = () => {
-    const googleSources = getGoogleSources();
-    if (googleSources.length === 0) return;
+    if (editableSources.length === 0) return;
     markActivity();
     const baseDay = selectedDate ? moment(selectedDate) : moment();
     const start = baseDay.clone().hour(9).minute(0).second(0);
@@ -980,7 +986,7 @@ const CalendarWidget = ({
       color_id: '',
     });
     setEventError('');
-    setEventDialog({ open: true, mode: 'create', event: null, sourceId: googleSources[0].id });
+    setEventDialog({ open: true, mode: 'create', event: null, sourceId: editableSources[0].id });
   };
 
   const openEditEventDialog = (event) => {
@@ -1010,6 +1016,12 @@ const CalendarWidget = ({
     setEventError('');
   };
 
+  const reloadEvents = async () => {
+    const latest = await fetchCalendarEvents();
+    // The open day's list is a snapshot, so it has to be updated as well.
+    if (selectedDate) setSelectedDateEvents(eventsOnDay(latest, selectedDate));
+  };
+
   const saveEvent = async () => {
     if (!eventDialog.sourceId) return;
     if (!eventForm.title || !eventForm.start || !eventForm.end) {
@@ -1030,6 +1042,7 @@ const CalendarWidget = ({
       // Only a picked or changed color is sent (#244).
       const colorId = eventColorToSend(eventDialog.mode, eventForm.color_id, eventDialog.event?.color_id);
       if (colorId !== undefined) payload.color_id = colorId;
+      if (eventDialog.event?.version) payload.version = eventDialog.event.version;
       if (eventDialog.mode === 'create') {
         await axios.post(`${API_BASE_URL}/api/calendar-sources/${eventDialog.sourceId}/events`, payload);
       } else {
@@ -1039,28 +1052,36 @@ const CalendarWidget = ({
         );
       }
       closeEventDialog();
-      const latest = await fetchCalendarEvents();
-      // The open day's list is a snapshot; show the saved event in it.
-      if (selectedDate) {
-        setSelectedDateEvents(eventsOnDay(latest, selectedDate));
-      }
+      await reloadEvents();
     } catch (err) {
+      // Refused because the event changed elsewhere: show the latest version.
+      if (err?.response?.status === 409) await reloadEvents();
       setEventError(err?.response?.data?.error || 'Failed to save event.');
     } finally {
       setEventSaving(false);
     }
   };
 
+  const deleteQuestion = (event) => {
+    const source = calendarSources.find((s) => s.id === event.source_id);
+    if (source?.type !== APPLE_EDITABLE) return t('calendar:event.confirmDelete');
+    return event.is_recurring
+      ? t('calendar:event.confirmDeleteAppleDate')
+      : t('calendar:event.confirmDeleteApple');
+  };
+
   const deleteEvent = async (event) => {
-    if (!isGoogleEvent(event)) return;
-    if (!window.confirm(t('calendar:event.confirmDelete'))) return;
+    if (!isEditableEvent(event, calendarSources)) return;
+    if (!window.confirm(deleteQuestion(event))) return;
     try {
       await axios.delete(
         `${API_BASE_URL}/api/calendar-sources/${event.source_id}/events/${encodeURIComponent(event.id)}`,
+        { params: { version: event.version } },
       );
       await fetchCalendarEvents();
       setSelectedDateEvents((prev) => prev.filter((e) => e.id !== event.id));
     } catch (err) {
+      if (err?.response?.status === 409) await reloadEvents();
       alert(err?.response?.data?.error || 'Failed to delete event.');
     }
   };
@@ -1877,7 +1898,7 @@ const CalendarWidget = ({
                         }}
                       />
                     </Box>
-                    {isGoogleEvent(event) && !hideEditEvents && (
+                    {isEditableEvent(event, calendarSources) && !hideEditEvents && (
                       <Box sx={{ position: 'absolute', top: 8, right: 8, display: 'flex', gap: 0.5 }}>
                         <Tooltip title={t('calendar:widget.editEvent')}>
                           <IconButton size="small" onClick={() => openEditEventDialog(event)}>
@@ -1922,7 +1943,7 @@ const CalendarWidget = ({
           )}
         </DialogContent>
         <DialogActions sx={{ justifyContent: 'space-between' }}>
-          {getGoogleSources().length > 0 && !hideEditEvents ? (
+          {editableSources.length > 0 && !hideEditEvents ? (
             <Button
               onClick={openCreateEventDialog}
               startIcon={<Add />}
@@ -1959,7 +1980,11 @@ const CalendarWidget = ({
               <Alert severity="error" sx={{ mb: 2 }}>{eventError}</Alert>
             )}
 
-            {eventDialog.mode === 'create' && getGoogleSources().length > 1 && (
+            {eventDialog.event?.is_recurring && (
+              <Alert severity="info" sx={{ mb: 2 }}>{t('calendar:event.onlyThisDate')}</Alert>
+            )}
+
+            {eventDialog.mode === 'create' && editableSources.length > 1 && (
               <FormControl fullWidth sx={{ mb: 2 }}>
                 <InputLabel>Calendar</InputLabel>
                 <Select
@@ -1967,7 +1992,7 @@ const CalendarWidget = ({
                   label={t('calendar:event.calendar')}
                   onChange={(e) => setEventDialog({ ...eventDialog, sourceId: e.target.value })}
                 >
-                  {getGoogleSources().map((s) => (
+                  {editableSources.map((s) => (
                     <MenuItem key={s.id} value={s.id}>{s.name}</MenuItem>
                   ))}
                 </Select>
@@ -2033,13 +2058,16 @@ const CalendarWidget = ({
               />
             </Box>
 
-            <Box sx={{ mb: 2 }}>
-              <EventColorPicker
-                value={eventForm.color_id}
-                onChange={(colorId) => setEventForm((prev) => ({ ...prev, color_id: colorId }))}
-                calendarColor={calendarSources.find((s) => s.id === eventDialog.sourceId)?.color}
-              />
-            </Box>
+            {/* Event colors are a Google feature. */}
+            {eventDialogSource?.type === 'Google' && (
+              <Box sx={{ mb: 2 }}>
+                <EventColorPicker
+                  value={eventForm.color_id}
+                  onChange={(colorId) => setEventForm((prev) => ({ ...prev, color_id: colorId }))}
+                  calendarColor={eventDialogSource.color}
+                />
+              </Box>
+            )}
 
             <TextField
               fullWidth
@@ -2149,7 +2177,7 @@ const CalendarWidget = ({
                       </Box>
                     </Box>
                     <Box sx={{ display: 'flex', gap: 1, alignItems: 'center', flexWrap: 'wrap' }}>
-                      <Chip label={calendar.type} size="small" variant="outlined" />
+                      <Chip label={calendar.type === APPLE_EDITABLE ? t('calendar:sources.typeAppleEditable') : calendar.type} size="small" variant="outlined" />
                       <Typography variant="caption" color="text.secondary" sx={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
                         {calendar.url}
                       </Typography>
@@ -2620,6 +2648,7 @@ const CalendarWidget = ({
                   Google Calendar {googleAccountConnected ? '' : '(connect in Admin > Connections)'}
                 </MenuItem>
                 <MenuItem value="Apple">Apple iCloud Calendar</MenuItem>
+                <MenuItem value={APPLE_EDITABLE}>{t('calendar:sources.typeAppleEditable')}</MenuItem>
               </Select>
             </FormControl>
 
@@ -2670,7 +2699,7 @@ const CalendarWidget = ({
                   Events will sync in both directions using your connected Google account.
                 </Typography>
               </Box>
-            ) : calendarForm.type === 'Apple' ? (
+            ) : isAppleType(calendarForm.type) ? (
               <Box sx={{ mb: 2 }}>
                 <Alert severity="info" sx={{ mb: 2 }}>
                   Requires an <strong>app-specific password</strong> from{' '}
@@ -2723,7 +2752,7 @@ const CalendarWidget = ({
                           {appleCalendarsLoading ? 'Loading...' : 'Enter credentials above and click Find Calendars'}
                         </MenuItem>
                       )}
-                      {appleCalendars.map((c) => (
+                      {getSelectableAppleCalendars(appleCalendars, calendarForm.type).map((c) => (
                         <MenuItem key={c.id} value={c.id}>
                           <Box component="span" sx={{
                             display: 'inline-block', width: 10, height: 10, borderRadius: '50%',
@@ -2749,7 +2778,9 @@ const CalendarWidget = ({
                   <Alert severity="warning" sx={{ mb: 1 }}>{appleCalendarsError}</Alert>
                 )}
                 <Typography variant="caption" color="text.secondary">
-                  Events sync read-only from iCloud using CalDAV.
+                  {calendarForm.type === APPLE_EDITABLE
+                    ? t('calendar:sources.appleEditableNote')
+                    : 'Events sync read-only from iCloud using CalDAV.'}
                 </Typography>
               </Box>
             ) : (

@@ -246,6 +246,22 @@ with a link.
 > Treat that link like a password: anyone who has it can see the calendar.
 > Don't post it publicly.
 
+### Editable iCloud calendar (two-way, ~5 minutes)
+
+If your family uses Apple Calendar and you want to add and edit events from the
+wall:
+
+1. At [appleid.apple.com](https://appleid.apple.com), go to **Sign-In &
+   Security → App-Specific Passwords** and create one for HomeGlow. Don't use
+   your normal Apple password.
+2. In HomeGlow, add a calendar and choose the type **Apple iCloud Calendar
+   (editable)**.
+3. Enter your Apple ID and the app-specific password, select **Find
+   Calendars**, pick one, and save.
+
+For a repeating event, HomeGlow changes one date at a time. To change the whole
+series, use Apple Calendar.
+
 ### Full Google connection (two-way, ~10 minutes, later if you want it)
 
 If you want to add and edit Google events from the wall, and pull in Google

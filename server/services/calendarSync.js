@@ -5,6 +5,7 @@ const node_ical = require('node-ical');
 const googleConnection = require('./googleConnection');
 const googleCalendar = require('./googleCalendar');
 const appleCalDAV = require('./appleCalDAV');
+const editableAppleCalendar = require('./editableAppleCalendar');
 const { dedupeCalendarEvents } = require('../utils/calendarDedup');
 
 // Falls back to console when no logger is supplied, so the service stays usable
@@ -121,6 +122,8 @@ class CalendarSyncService {
         events = await this.fetchGoogleEvents(source);
       } else if (source.type === 'Apple') {
         events = await this.fetchAppleCalDAVEvents(source);
+      } else if (source.type === 'AppleEditable') {
+        events = await editableAppleCalendar.listEvents(this.appleAccountFor(source));
       }
 
       // Rows are built before anything is written, so a bad value (an
@@ -285,6 +288,15 @@ class CalendarSyncService {
     return await appleCalDAV.fetchCalendarEvents(source.url, source.username, decryptedPassword);
   }
 
+  // The sign-in details editableAppleCalendar needs for one calendar source.
+  appleAccountFor(source) {
+    return {
+      calendarUrl: source.url,
+      appleId: source.username,
+      appPassword: this.decryptPassword(source.password),
+    };
+  }
+
   async fetchGoogleEvents(source) {
     const account = googleConnection.getConnectedAccount(this.db);
     if (!account) {
@@ -399,6 +411,36 @@ class CalendarSyncService {
     }
   }
 
+  // What the event editor needs to know about an event on an editable iCloud
+  // calendar. Empty for events from every other calendar type.
+  parseAppleEditInfo(rawData) {
+    const { fileUrl, version, occurrence, hasGuests } = this.parseRawData(rawData);
+    if (!fileUrl) return {};
+    return {
+      can_edit: Boolean(version) && !hasGuests,
+      version,
+      is_recurring: Boolean(occurrence),
+    };
+  }
+
+  parseRawData(rawData) {
+    try {
+      return JSON.parse(rawData) || {};
+    } catch {
+      return {};
+    }
+  }
+
+  // Where an event on an editable iCloud calendar is stored: { fileUrl,
+  // occurrence }, or null if it isn't cached (any more).
+  findAppleEvent(sourceId, eventId) {
+    const row = this.db.prepare(
+      'SELECT raw_data FROM calendar_events_cache WHERE source_id = ? AND event_uid = ?'
+    ).get(sourceId, eventId);
+    const { fileUrl, occurrence } = this.parseRawData(row?.raw_data);
+    return fileUrl ? { fileUrl, occurrence } : null;
+  }
+
   getCachedEvents(startDate, endDate) {
     const sources = this.db.prepare(`
       SELECT id, name, color FROM calendar_sources WHERE enabled = 1
@@ -455,7 +497,8 @@ class CalendarSyncService {
         // Set only for events individually recolored in Google; null otherwise
         // so the client falls back to source_color.
         event_color: this.parseEventColor(row.raw_data),
-        color_id: this.parseEventColorId(row.raw_data)
+        color_id: this.parseEventColorId(row.raw_data),
+        ...this.parseAppleEditInfo(row.raw_data)
       };
     });
 

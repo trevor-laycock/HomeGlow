@@ -511,6 +511,11 @@ function subtractOneDay(date) {
 module.exports = {
   discoverAndListCalendars,
   fetchCalendarEvents,
+  // Shared with the editable iCloud calendar (editableAppleCalendar.js).
+  buildAuthHeader,
+  parseMultistatusResponses,
+  findProp,
+  nodeText,
   // Exported for unit testing (pure XML/ICS helpers, no network).
   ICLOUD_XML_MESSAGE,
   parsePrincipalUrl,

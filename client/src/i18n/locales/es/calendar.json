@@ -34,7 +34,10 @@
       "grape": "Uva",
       "graphite": "Grafito"
     },
-    "confirmDelete": "¿Eliminar este evento de Google Calendar?"
+    "confirmDelete": "¿Eliminar este evento de Google Calendar?",
+    "confirmDeleteApple": "¿Eliminar este evento de iCloud?",
+    "confirmDeleteAppleDate": "Este evento se repite. ¿Eliminar solo esta fecha de iCloud?",
+    "onlyThisDate": "Este evento se repite. Los cambios se aplican solo a esta fecha."
   },
   "sources": {
     "heading": "Fuentes de calendario",
@@ -46,6 +49,7 @@
     "typeIcs": "ICS (enlace de calendario público)",
     "typeCalDav": "CalDAV (servidor privado)",
     "typeApple": "Calendario de Apple iCloud",
+    "typeAppleEditable": "Calendario de Apple iCloud (editable)",
     "typeGoogle": "Google Calendar",
     "url": "URL del calendario",
     "username": "Usuario",
@@ -59,6 +63,7 @@
     "appleAppSpecificPassword": "Contraseña específica de aplicación",
     "appleCalendar": "Calendario de iCloud",
     "appleReadOnly": "Los eventos se sincronizan solo de lectura desde iCloud con CalDAV.",
+    "appleEditableNote": "Añade, edita y elimina eventos aquí, y los cambios aparecerán en tus dispositivos Apple. No se muestran los calendarios a los que solo estás suscrito.",
     "confirmDelete": "¿Seguro que quieres eliminar este calendario?",
     "saveBeforeTesting": "Guarda el calendario antes de probarlo"
   },

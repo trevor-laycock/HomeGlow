@@ -1,0 +1,174 @@
+// The "Apple iCloud Calendar (editable)" calendar type.
+//
+// Reads an iCloud calendar and saves changes back to it over CalDAV. The
+// read-only "Apple" type lives in appleCalDAV.js and is not affected by this.
+//
+// How a change stays safe: iCloud gives each event file a version (its ETag).
+// HomeGlow remembers the version it showed, and every save says "only if it is
+// still this version". If someone changed the event on their phone meanwhile,
+// iCloud refuses the save and nothing is overwritten.
+
+const axios = require('axios');
+const {
+  ICLOUD_XML_MESSAGE, buildAuthHeader, parseMultistatusResponses, findProp, nodeText,
+} = require('./appleCalDAV');
+const {
+  CalendarEditError, listEventDates, buildNewEventFile, editEventFile, deleteFromEventFile,
+} = require('../utils/calendarEventFile');
+
+const REQUEST_TIMEOUT_MS = 30000;
+// The same range as every other calendar type: about 13 months each way.
+const SYNC_RANGE_MS = 13 * 30 * 24 * 60 * 60 * 1000;
+
+const CHANGED_ELSEWHERE = 'This event was changed on another device. Close this and open the event again to see the latest version.';
+
+// `account` is always { calendarUrl, appleId, appPassword }.
+
+// ---------------------------------------------------------------------------
+// Reading
+// ---------------------------------------------------------------------------
+
+async function listEvents(account) {
+  const windowStart = new Date(Date.now() - SYNC_RANGE_MS);
+  const windowEnd = new Date(Date.now() + SYNC_RANGE_MS);
+
+  const response = await send(account, {
+    method: 'REPORT',
+    url: account.calendarUrl,
+    headers: { Depth: '1', 'Content-Type': 'application/xml; charset=utf-8' },
+    data: ICLOUD_XML_MESSAGE.CALENDAR_QUERY(toCalDavTime(windowStart), toCalDavTime(windowEnd)),
+  });
+
+  const events = [];
+  for (const file of readEventFiles(response.data, account.calendarUrl)) {
+    try {
+      for (const event of listEventDates(file.icsText, windowStart, windowEnd)) {
+        // Remembered so a later edit knows which file to change, and which
+        // version of it was on screen.
+        event.raw.fileUrl = file.url;
+        event.raw.version = file.version;
+        events.push(event);
+      }
+    } catch (error) {
+      // One unreadable event shouldn't hide the rest of the calendar.
+      console.warn('Skipped an iCloud event that could not be read:', error.message);
+    }
+  }
+  return events;
+}
+
+function readEventFiles(xmlBody, calendarUrl) {
+  return parseMultistatusResponses(xmlBody)
+    .map((response) => ({
+      url: eventFileUrl(nodeText(response.href), calendarUrl),
+      version: nodeText(findProp(response, 'getetag')),
+      icsText: nodeText(findProp(response, 'calendar-data')),
+    }))
+    .filter((file) => file.icsText);
+}
+
+// Always stays on the calendar's own server, so the password can't be sent
+// anywhere else.
+function eventFileUrl(href, calendarUrl) {
+  const { pathname } = new URL(href, calendarUrl);
+  return new URL(pathname, calendarUrl).href;
+}
+
+// '2026-12-28T16:00:00.000Z' -> '20261228T160000Z'
+function toCalDavTime(date) {
+  return date.toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '');
+}
+
+// ---------------------------------------------------------------------------
+// Writing
+// ---------------------------------------------------------------------------
+
+async function createEvent(account, details) {
+  const { uid, icsText } = buildNewEventFile(details);
+  const folder = account.calendarUrl.endsWith('/') ? account.calendarUrl : `${account.calendarUrl}/`;
+
+  // "If-None-Match: *" means: only if there is no such file yet.
+  await saveFile(account, `${folder}${uid}.ics`, icsText, { 'If-None-Match': '*' });
+  return { id: uid };
+}
+
+// `target` is the event's remembered { fileUrl, occurrence }, and
+// `shownVersion` the version that was on screen when the person started.
+async function updateEvent(account, target, shownVersion, details) {
+  const icsText = await openFile(account, target.fileUrl, shownVersion);
+  const newText = editEventFile(icsText, target.occurrence, details);
+  await saveFile(account, target.fileUrl, newText, { 'If-Match': shownVersion });
+}
+
+async function deleteEvent(account, target, shownVersion) {
+  const icsText = await openFile(account, target.fileUrl, shownVersion);
+  const newText = deleteFromEventFile(icsText, target.occurrence);
+
+  if (newText) {
+    await saveFile(account, target.fileUrl, newText, { 'If-Match': shownVersion });
+  } else {
+    await send(account, { method: 'DELETE', url: target.fileUrl, headers: { 'If-Match': shownVersion } });
+  }
+}
+
+// A save without a known version could overwrite someone else's change, so it
+// stops here. Whether the version is still current is checked by iCloud itself,
+// through the If-Match header on the save.
+async function openFile(account, fileUrl, shownVersion) {
+  if (!shownVersion) {
+    throw new CalendarEditError(409, 'Refresh the calendar and try again.');
+  }
+  const response = await send(account, { method: 'GET', url: fileUrl });
+  return response.data;
+}
+
+async function saveFile(account, fileUrl, icsText, onlyIf) {
+  await send(account, {
+    method: 'PUT',
+    url: fileUrl,
+    headers: { 'Content-Type': 'text/calendar; charset=utf-8', ...onlyIf },
+    data: icsText,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Talking to iCloud
+// ---------------------------------------------------------------------------
+
+async function send(account, request) {
+  const response = await axios({
+    timeout: REQUEST_TIMEOUT_MS,
+    responseType: 'text',
+    // Keep the reply as plain text; axios would otherwise try to read it as JSON.
+    transformResponse: [(data) => data],
+    validateStatus: () => true,
+    ...request,
+    headers: {
+      Authorization: buildAuthHeader(account.appleId, account.appPassword),
+      ...request.headers,
+    },
+  });
+
+  if (response.status >= 200 && response.status < 300) return response;
+  throw new CalendarEditError(...explainFailure(response.status));
+}
+
+// Turns iCloud's status code into [status for the display, message to show].
+function explainFailure(status) {
+  switch (status) {
+    case 401:
+      return [400, 'iCloud did not accept the Apple ID or app-specific password.'];
+    case 403:
+      return [403, 'iCloud does not allow changes to this calendar. It may be shared with you as view-only.'];
+    case 404:
+    case 410:
+      return [409, 'This event no longer exists in iCloud.'];
+    case 409:
+    case 412:
+      return [409, CHANGED_ELSEWHERE];
+    default:
+      return [502, `iCloud returned an error (HTTP ${status}). Please try again later.`];
+  }
+}
+
+module.exports = { listEvents, createEvent, updateEvent, deleteEvent };

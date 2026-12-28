@@ -169,6 +169,7 @@ const CalendarSyncService = require('./services/calendarSync');
 const googleConnection = require('./services/googleConnection');
 const googleCalendar = require('./services/googleCalendar');
 const appleCalDAV = require('./services/appleCalDAV');
+const editableAppleCalendar = require('./services/editableAppleCalendar');
 const googlePhotos = require('./services/googlePhotos');
 const appearanceAssets = require('./services/appearanceAssets');
 const { sniffImage, IMAGE_MIMES } = require('./utils/imageType');
@@ -7299,51 +7300,91 @@ fastify.get('/api/connections/google/calendars', async (request, reply) => {
   }
 });
 
-// Loads a calendar source by id, asserting it's a writable Google source.
-// Sends a 404 (missing) or 400 (read-only, non-Google) and returns null on failure.
-const loadGoogleCalendarSource = (id, reply) => {
+// Loads a calendar source by id, asserting its events can be edited.
+// Sends a 404 (missing) or 400 (read-only) and returns null on failure.
+const loadEditableCalendarSource = (id, reply) => {
   const source = db.prepare('SELECT * FROM calendar_sources WHERE id = ?').get(id);
   if (!source) {
     reply.status(404).send({ error: 'Calendar source not found' });
     return null;
   }
-  if (source.type !== 'Google') {
+  if (!['Google', 'AppleEditable'].includes(source.type)) {
     reply.status(400).send({ error: 'This calendar type is read-only.' });
     return null;
   }
   return source;
 };
 
+// Finds where an iCloud event is stored, or sends a 409 and returns null.
+const findAppleEventOr409 = (source, eventId, reply) => {
+  const event = calendarSyncService.findAppleEvent(source.id, eventId);
+  if (!event) {
+    reply.status(409).send({ error: 'This event is no longer in the calendar. Refresh and try again.' });
+  }
+  return event;
+};
+
+// Runs one change to an editable iCloud calendar, then syncs it. The sync also
+// runs after a refused change, so a retry starts from the latest version. It is
+// awaited, so the display's next reload already shows the result.
+const changeAppleCalendar = async (source, change) => {
+  try {
+    return await change(calendarSyncService.appleAccountFor(source));
+  } finally {
+    await calendarSyncService.syncSource(source.id);
+  }
+};
+
 fastify.post('/api/calendar-sources/:id/events', async (request, reply) => {
   try {
-    const { id } = request.params;
-    const source = loadGoogleCalendarSource(id, reply);
+    const source = loadEditableCalendarSource(request.params.id, reply);
     if (!source) return;
+    const details = request.body || {};
+
+    if (source.type === 'AppleEditable') {
+      const created = await changeAppleCalendar(source, (account) => (
+        editableAppleCalendar.createEvent(account, details)
+      ));
+      return { success: true, event: created };
+    }
+
     const account = loadConnectedGoogleAccountOr400(reply);
     if (!account) return;
 
-    const created = await googleCalendar.createEvent(db, account.id, source.url, request.body || {});
+    const created = await googleCalendar.createEvent(db, account.id, source.url, details);
     if (calendarSyncService) calendarSyncService.syncSource(source.id).catch(() => { });
     return { success: true, event: created };
   } catch (error) {
-    console.error('Error creating Google calendar event:', error);
+    console.error('Error creating calendar event:', error);
     reply.status(error.status || 500).send({ error: error.message || 'Failed to create event' });
   }
 });
 
+// iCloud changes need `version`: the event's version when it was shown.
 fastify.patch('/api/calendar-sources/:id/events/:eventId', async (request, reply) => {
   try {
     const { id, eventId } = request.params;
-    const source = loadGoogleCalendarSource(id, reply);
+    const source = loadEditableCalendarSource(id, reply);
     if (!source) return;
+    const details = request.body || {};
+
+    if (source.type === 'AppleEditable') {
+      const event = findAppleEventOr409(source, eventId, reply);
+      if (!event) return;
+      await changeAppleCalendar(source, (account) => (
+        editableAppleCalendar.updateEvent(account, event, details.version, details)
+      ));
+      return { success: true };
+    }
+
     const account = loadConnectedGoogleAccountOr400(reply);
     if (!account) return;
 
-    const updated = await googleCalendar.updateEvent(db, account.id, source.url, eventId, request.body || {});
+    const updated = await googleCalendar.updateEvent(db, account.id, source.url, eventId, details);
     if (calendarSyncService) calendarSyncService.syncSource(source.id).catch(() => { });
     return { success: true, event: updated };
   } catch (error) {
-    console.error('Error updating Google calendar event:', error);
+    console.error('Error updating calendar event:', error);
     reply.status(error.status || 500).send({ error: error.message || 'Failed to update event' });
   }
 });
@@ -7351,8 +7392,18 @@ fastify.patch('/api/calendar-sources/:id/events/:eventId', async (request, reply
 fastify.delete('/api/calendar-sources/:id/events/:eventId', async (request, reply) => {
   try {
     const { id, eventId } = request.params;
-    const source = loadGoogleCalendarSource(id, reply);
+    const source = loadEditableCalendarSource(id, reply);
     if (!source) return;
+
+    if (source.type === 'AppleEditable') {
+      const event = findAppleEventOr409(source, eventId, reply);
+      if (!event) return;
+      await changeAppleCalendar(source, (account) => (
+        editableAppleCalendar.deleteEvent(account, event, request.query.version)
+      ));
+      return { success: true };
+    }
+
     const account = loadConnectedGoogleAccountOr400(reply);
     if (!account) return;
 
@@ -7360,7 +7411,7 @@ fastify.delete('/api/calendar-sources/:id/events/:eventId', async (request, repl
     if (calendarSyncService) calendarSyncService.syncSource(source.id).catch(() => { });
     return { success: true };
   } catch (error) {
-    console.error('Error deleting Google calendar event:', error);
+    console.error('Error deleting calendar event:', error);
     reply.status(error.status || 500).send({ error: error.message || 'Failed to delete event' });
   }
 });
@@ -7510,13 +7561,13 @@ fastify.post('/api/calendar-sources', async (request, reply) => {
   if (!name || !type || !url) {
     return reply.status(400).send({ error: 'Name, type, and URL are required.' });
   }
-  if (!['ICS', 'CalDAV', 'Google', 'Apple'].includes(type)) {
-    return reply.status(400).send({ error: 'Type must be ICS, CalDAV, Google, or Apple.' });
+  if (!['ICS', 'CalDAV', 'Google', 'Apple', 'AppleEditable'].includes(type)) {
+    return reply.status(400).send({ error: 'Type must be ICS, CalDAV, Google, Apple, or AppleEditable.' });
   }
   if (type === 'Google' && !googleConnection.getConnectedAccount(db)) {
     return reply.status(400).send({ error: 'Connect your Google account before adding a Google calendar.' });
   }
-  if (type === 'Apple' && (!request.body.username || !password)) {
+  if (['Apple', 'AppleEditable'].includes(type) && (!request.body.username || !password)) {
     return reply.status(400).send({ error: 'Apple ID and app-specific password are required.' });
   }
   try {
@@ -7559,8 +7610,8 @@ fastify.patch('/api/calendar-sources/:id', async (request, reply) => {
 
     if (name !== undefined) { updateFields.push('name = ?'); updateValues.push(name); }
     if (type !== undefined) {
-      if (!['ICS', 'CalDAV', 'Apple'].includes(type)) {
-        return reply.status(400).send({ error: 'Type must be ICS, CalDAV, or Apple.' });
+      if (!['ICS', 'CalDAV', 'Apple', 'AppleEditable'].includes(type)) {
+        return reply.status(400).send({ error: 'Type must be ICS, CalDAV, Apple, or AppleEditable.' });
       }
       updateFields.push('type = ?');
       updateValues.push(type);
@@ -7649,6 +7700,9 @@ fastify.post('/api/calendar-sources/:id/test', async (request, reply) => {
     } else if (source.type === 'Apple') {
       const decryptedPassword = decryptPassword(source.password);
       const events = await appleCalDAV.fetchCalendarEvents(source.url, source.username, decryptedPassword);
+      return { success: true, eventCount: events.length, message: 'iCloud calendar connection successful' };
+    } else if (source.type === 'AppleEditable') {
+      const events = await editableAppleCalendar.listEvents(calendarSyncService.appleAccountFor(source));
       return { success: true, eventCount: events.length, message: 'iCloud calendar connection successful' };
     }
   } catch (error) {
