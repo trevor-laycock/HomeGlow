@@ -159,12 +159,15 @@ function readScope({ occurrence }, scope = 'one') {
 }
 
 // The later dates were just saved as a new series, so no date is ever missing.
-// If the old series can't be shortened, the new one is removed again.
+// If iCloud refuses to shorten the old series, the new one is removed again.
+// If the connection failed, the old series may have been shortened after all.
+// Then the new one is kept: dates that show twice are better than lost dates.
 async function shortenOldSeries(account, fileUrl, shownVersion, earlierText, newFileUrl) {
   try {
     await saveFile(account, fileUrl, earlierText, { 'If-Match': shownVersion });
   } catch (error) {
-    await deleteFile(account, newFileUrl);
+    const wasRefused = error.status < 500;
+    if (wasRefused) await deleteFile(account, newFileUrl);
     throw error;
   }
 }
@@ -222,6 +225,9 @@ async function send(account, request) {
       Authorization: buildAuthHeader(account.appleId, account.appPassword),
       ...request.headers,
     },
+  }).catch((error) => {
+    console.warn('Could not reach iCloud:', error.message);
+    throw new CalendarEditError(503, 'iCloud could not be reached. Check the calendar before trying again, because the change may have been saved.');
   });
 
   if (response.status >= 200 && response.status < 300) return response;

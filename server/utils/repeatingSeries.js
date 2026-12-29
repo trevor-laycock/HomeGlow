@@ -7,10 +7,12 @@
 const crypto = require('crypto');
 const ICAL = require('ical.js');
 const CalendarEditError = require('./calendarEditError');
-const { describeRepeat, setRepeat, setLastDay, getRule } = require('./repeatRule');
+const {
+  describeRepeat, setRepeat, setLastDay, getRule, getLastDate, toDayText,
+} = require('./repeatRule');
 const {
   openEventFile, findOccurrence, hasAnyDatesLeft, addSkippedDate,
-  applyDetails, applyTexts, readNewTimes, refuseIfItHasGuests, requireKnownTimeZone,
+  applyDetails, applyTexts, readNewTimes, toZone, refuseIfItHasGuests, requireKnownTimeZone,
 } = require('./calendarEventFile');
 
 // ---------------------------------------------------------------------------
@@ -24,6 +26,7 @@ function editAllDates(icsText, occurrence, details) {
   const { mainEvent } = file;
   const opened = findOccurrence(file, occurrence);
   const oldStart = mainEvent.startDate;
+  const oldLastDate = getLastDate(mainEvent);
 
   const oldRepeat = describeRepeat(mainEvent);
   const repeat = details.repeat || oldRepeat.repeat;
@@ -47,7 +50,7 @@ function editAllDates(icsText, occurrence, details) {
     switchAllDay(file, opened, details);
   } else {
     moveSeries(file, opened, details);
-    if (!hasNewPattern) moveRule(mainEvent, oldStart, oldRepeat);
+    if (!hasNewPattern) moveRule(mainEvent, oldStart, oldLastDate, oldRepeat);
   }
   applyTexts(mainEvent, details);
 
@@ -64,8 +67,8 @@ function editAllDates(icsText, occurrence, details) {
 function moveSeries(file, opened, details) {
   const { mainEvent, changedDates } = file;
   const newTimes = readNewTimes(mainEvent, details);
-  const startShift = newTimes.start.subtractDate(opened.startDate);
-  const endShift = newTimes.end.subtractDate(opened.endDate);
+  const startShift = newTimes.start.subtractDate(asShownOnDisplay(opened.startDate));
+  const endShift = newTimes.end.subtractDate(asShownOnDisplay(opened.endDate));
 
   const { startDate: oldStart, endDate: oldEnd } = mainEvent;
   mainEvent.startDate = shifted(oldStart, startShift);
@@ -88,15 +91,22 @@ function moveSeries(file, opened, details) {
   }
 }
 
-// Once an event moves from Tuesday to Wednesday, "weekly, on Tuesday" is wrong
-// and the last date is a day later too. A new time on the same day changes
-// neither.
-function moveRule(mainEvent, oldStart, oldRepeat) {
-  const daysMoved = dayOnly(mainEvent.startDate).subtractDate(dayOnly(oldStart));
-  if (daysMoved.toSeconds() === 0) return;
+// 2:30 doesn't exist on the night the clocks go forward, so the display showed
+// a different time. Comparing with what was shown avoids mistaking that for a
+// change.
+function asShownOnDisplay(time) {
+  return time.isDate ? time : toZone(time.toJSDate(), time.zone);
+}
 
+// Makes the repeat rule fit the new start of the series.
+function moveRule(mainEvent, oldStart, oldLastDate, oldRepeat) {
+  const shift = mainEvent.startDate.subtractDate(oldStart);
+  if (shift.toSeconds() === 0) return;
+
+  // "Weekly, on Tuesday" is wrong once the event is on Wednesday.
   const rule = getRule(mainEvent);
-  if (Object.keys(rule.parts).length > 0) {
+  const isOnNewDay = dayOnly(mainEvent.startDate).compare(dayOnly(oldStart)) !== 0;
+  if (isOnNewDay && Object.keys(rule.parts).length > 0) {
     if (oldRepeat.repeat === 'custom') {
       throw new CalendarEditError(422, 'This event has a custom repeat. To move it to another day, choose a new repeat or use Apple Calendar.');
     }
@@ -104,10 +114,7 @@ function moveRule(mainEvent, oldStart, oldRepeat) {
   }
   mainEvent.component.updatePropertyWithValue('rrule', rule);
 
-  if (rule.until) {
-    const lastDay = shifted(ICAL.Time.fromDateString(oldRepeat.until), daysMoved);
-    setLastDay(mainEvent, lastDay.toString());
-  }
+  if (rule.until) setLastDay(mainEvent, toDayText(shifted(oldLastDate, shift)));
 }
 
 // Changes a timed series into an all-day one, or back. The first date keeps
@@ -145,21 +152,36 @@ function editLaterDates(icsText, occurrence, details) {
   };
 }
 
-// Ends a series just before the opened date. Returns null when no dates are
-// left, and the whole file should be deleted.
+// Ends a series before the opened date. Returns null when no dates are left,
+// and the whole file should be deleted.
 function deleteLaterDates(icsText, occurrence) {
   const file = openSeries(icsText);
+  const { mainEvent } = file;
   const splitDate = findOccurrence(file, occurrence).recurrenceId;
 
   forgetSingleDateChanges(file, (date) => date.compare(splitDate) >= 0);
-
-  const rule = getRule(file.mainEvent);
-  rule.count = null;
-  rule.until = justBefore(splitDate);
-  file.mainEvent.component.updatePropertyWithValue('rrule', rule);
+  endSeriesBefore(mainEvent, splitDate);
 
   const newText = file.calendar.toString();
   return hasAnyDatesLeft(newText) ? newText : null;
+}
+
+function endSeriesBefore(mainEvent, splitDate) {
+  const rule = getRule(mainEvent);
+  rule.count = null;
+  rule.until = justBefore(splitDate);
+  mainEvent.component.updatePropertyWithValue('rrule', rule);
+
+  // Then end on the last remaining day instead. Otherwise the removed date
+  // would come back if the series is moved to an earlier time later on.
+  const exactEnd = rule.until;
+  if (exactEnd.compare(mainEvent.startDate) < 0) return;
+  setLastDay(mainEvent, toDayText(getLastDate(mainEvent)));
+  if (getRule(mainEvent).until.compare(splitDate) < 0) return;
+
+  // Both dates fall on the same day, so only the exact time separates them.
+  rule.until = exactEnd;
+  mainEvent.component.updatePropertyWithValue('rrule', rule);
 }
 
 // Makes a new series out of the opened date and everything after it. Alerts,

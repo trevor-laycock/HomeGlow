@@ -93,6 +93,19 @@ test('a refused split leaves nothing behind', async (t) => {
   assert.deepEqual(await titles(), ['Phone', 'Phone', 'Phone', 'Phone']);
 });
 
+test('a connection that drops during a split never loses dates', async (t) => {
+  const { server, account, titles } = await withCalendar(t);
+  t.mock.method(console, 'warn', () => {});
+  server.putFromPhone('event', icsFile('Soccer', 'RRULE:FREQ=DAILY;COUNT=4'));
+  const dates = await editableAppleCalendar.listEvents(account);
+
+  server.dropNextUpdate();
+  const changes = { ...details('Practice'), start: dates[2].start.toISOString(), end: dates[2].end.toISOString(), scope: 'later' };
+  await assert.rejects(editableAppleCalendar.updateEvent(account, dates[2].raw, dates[2].raw.version, changes), { status: 503 });
+
+  assert.deepEqual((await titles()).sort(), ['Practice', 'Practice', 'Soccer', 'Soccer']);
+});
+
 test('deleting later dates or all dates', async (t) => {
   const { server, account, titles } = await withCalendar(t);
   server.putFromPhone('event', icsFile('Soccer', 'RRULE:FREQ=DAILY;COUNT=4'));

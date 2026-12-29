@@ -8,6 +8,7 @@ const CALENDAR_PATH = '/home/calendar/';
 async function startFakeCalDavServer({ password = 'app-password' } = {}) {
   const files = new Map(); // path -> { text, version }
   let isSubscribed = false;
+  let dropsNextUpdate = false;
   let nextVersion = 1;
 
   const store = (path, text) => files.set(path, { text, version: `"v${nextVersion++}"` });
@@ -61,6 +62,11 @@ async function startFakeCalDavServer({ password = 'app-password' } = {}) {
     request.on('data', (chunk) => { body += chunk; });
     request.on('end', () => {
       const [status, text = '', headers = {}] = handle(request.method, request.url, request.headers, body);
+      if (dropsNextUpdate && request.method === 'PUT' && request.headers['if-match']) {
+        dropsNextUpdate = false;
+        request.socket.destroy();
+        return;
+      }
       response.writeHead(status, headers);
       response.end(text);
     });
@@ -72,6 +78,8 @@ async function startFakeCalDavServer({ password = 'app-password' } = {}) {
     files,
     // Adds or replaces a file, as if it were changed on a phone.
     putFromPhone: (name, text) => store(`${CALENDAR_PATH}${name}.ics`, text),
+    // The next change is saved, but the connection drops before the reply.
+    dropNextUpdate: () => { dropsNextUpdate = true; },
     makeSubscribed: () => { isSubscribed = true; },
     read: (name) => files.get(`${CALENDAR_PATH}${name}.ics`)?.text,
     stop: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }),

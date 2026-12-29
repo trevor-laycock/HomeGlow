@@ -137,6 +137,28 @@ test('deleting this and later dates keeps the earlier ones', () => {
   assert.equal(deleteLaterDates(SOCCER, occurrenceOf(SOCCER, 0)), null);
 });
 
+test('deleted later dates do not come back when the time is moved earlier', () => {
+  const earlier = deleteLaterDates(SOCCER, occurrenceOf(SOCCER, 2));
+  assert.equal(list(earlier)[0].raw.repeatUntil, '2027-03-09');
+  const moved = editAllDates(earlier, occurrenceOf(earlier, 0), timed('Soccer', '03-02', '06:00', '07:00'));
+  assert.deepEqual(starts(moved), ['3/2 6:00', '3/9 6:00']);
+
+  // The same series, ended by another app one second before the next date.
+  const endedByOtherApp = withRule('FREQ=WEEKLY;UNTIL=20270316T145959Z');
+  const movedToo = editAllDates(endedByOtherApp, occurrenceOf(endedByOtherApp, 0), timed('Soccer', '03-02', '06:00', '07:00'));
+  assert.deepEqual(starts(movedToo), ['3/2 6:00', '3/9 6:00']);
+});
+
+test('renaming a series from the night the clocks change does not move it', () => {
+  const nightly = buildNewEventFile(timed('Backup', '03-13', '02:30', '02:45', { repeat: 'daily', repeat_until: '2027-03-16' })).icsText;
+  const shown = list(nightly)[1];
+  assert.notEqual(local(shown.start), '3/14 2:30', 'that time does not exist');
+
+  const unchangedTimes = { start: shown.start.toISOString(), end: shown.end.toISOString() };
+  const renamed = editAllDates(nightly, shown.raw.occurrence, { title: 'Nightly', all_day: false, ...unchangedTimes });
+  assert.deepEqual(starts(renamed), starts(nightly));
+});
+
 test('all-day series can be created, moved, split and switched to timed', () => {
   const allDay = (start, end, extra = {}) => ({ title: 'Camp', start, end, all_day: true, ...extra });
   const { icsText } = buildNewEventFile(allDay('2027-03-02', '2027-03-02', { repeat: 'daily', repeat_until: '2027-03-05' }));

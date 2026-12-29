@@ -65,7 +65,6 @@ function listEventDates(icsText, windowStart, windowEnd) {
 }
 
 function findEventDates({ mainEvent, changedDates }, windowStart, windowEnd) {
-
   if (!mainEvent) {
     return changedDates
       .filter((event) => isInWindow(event, windowStart, windowEnd))
@@ -363,6 +362,7 @@ module.exports = {
   applyDetails,
   applyTexts,
   readNewTimes,
+  toZone,
   refuseIfItHasGuests,
   requireKnownTimeZone,
 };

@@ -25,8 +25,11 @@ const getRule = (event) => event.component.getFirstPropertyValue('rrule');
 // day as 'YYYY-MM-DD', or null when it repeats forever.
 function describeRepeat(event) {
   if (!event.isRecurring()) return { repeat: 'never', until: null };
-  const rule = getRule(event);
-  return { repeat: nameOfRule(event, rule), until: rule ? lastDayOfRule(event, rule) : null };
+  const lastDate = getLastDate(event);
+  return {
+    repeat: nameOfRule(event, getRule(event)),
+    until: lastDate ? toDayText(lastDate) : null,
+  };
 }
 
 function nameOfRule(event, rule) {
@@ -54,14 +57,17 @@ function onlyRestatesStartDay(event, rule) {
   ));
 }
 
-function lastDayOfRule(event, rule) {
-  if (rule.until) return toDayText(rule.until);
-  if (!rule.count) return null;
+// The last date the rule produces, or null when it repeats forever. The end
+// stored in the rule can be later, or cut off in the middle of a day, so the
+// dates themselves are what counts.
+function getLastDate(event) {
+  const rule = getRule(event);
+  if (!rule || (!rule.until && !rule.count)) return null;
 
   let lastDate = event.startDate;
   const dates = rule.iterator(event.startDate);
   for (let date = dates.next(); date; date = dates.next()) lastDate = date.clone();
-  return toDayText(lastDate);
+  return lastDate;
 }
 
 // 'YYYY-MM-DD' in the household's time zone.
@@ -120,4 +126,6 @@ function addHouseholdTimeZone(calendar) {
   return new ICAL.Timezone(component);
 }
 
-module.exports = { describeRepeat, setRepeat, setLastDay, getRule, addHouseholdTimeZone };
+module.exports = {
+  describeRepeat, setRepeat, setLastDay, getRule, getLastDate, toDayText, addHouseholdTimeZone,
+};
