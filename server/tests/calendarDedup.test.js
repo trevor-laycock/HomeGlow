@@ -34,6 +34,14 @@ test('merges the same event across two different sources', () => {
   assert.deepEqual(out[0].merged_from, [{ source_id: 2, source_name: 'Google', source_color: null }]);
 });
 
+test('an editable copy survives, so its edit buttons stay available', () => {
+  const readOnly = ev('a1', 1, 'iCloud', 'Dentist');
+  const editable = { ...ev('a2', 2, 'iCloud (editable)', 'Dentist'), can_edit: true };
+  const [survivor] = dedupeCalendarEvents([readOnly, editable]);
+  assert.equal(survivor.id, 'a2');
+  assert.equal(survivor.merged_from[0].source_id, 1);
+});
+
 test('merged_from carries each absorbed source color for the pie dot (issue #125)', () => {
   const events = [
     ev('c1', 1, 'Family', 'Flight to Denver', 0, 60, '#6e44ff'),

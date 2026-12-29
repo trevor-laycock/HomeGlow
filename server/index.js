@@ -58,6 +58,9 @@ const fastify = require('fastify')({
       }),
     },
   },
+  // Calendar event ids are part of the address. Those of meeting invitations
+  // are often longer than Fastify's default limit of 100 characters.
+  routerOptions: { maxParamLength: 1000 },
 });
 
 // From here on, every console.* call in this process -- this file, the
@@ -7331,7 +7334,7 @@ const changeAppleCalendar = async (source, change) => {
   try {
     return await change(calendarSyncService.appleAccountFor(source));
   } finally {
-    await calendarSyncService.syncSource(source.id);
+    await calendarSyncService.syncAfterChange(source.id);
   }
 };
 

@@ -64,9 +64,18 @@ function timesMatch(a, b, toleranceMs) {
   return startDiff <= toleranceMs && endDiff <= toleranceMs;
 }
 
+// An editable copy wins, so adding a calendar twice (read-only and editable)
+// never hides the edit buttons. Otherwise the lowest source_id wins.
+function isBetterSurvivor(event, survivor) {
+  const canEdit = Boolean(event.can_edit);
+  const survivorCanEdit = Boolean(survivor.can_edit);
+  if (canEdit !== survivorCanEdit) return canEdit;
+  return event.source_id < survivor.source_id;
+}
+
 // Merge duplicate events. Returns a new array (input is not mutated). Events
-// only merge across *different* sources; the survivor is the copy from the
-// lowest source_id, with a `merged_from: [{source_id, source_name}]` list of
+// only merge across *different* sources; the survivor is the editable copy,
+// or else the one from the lowest source_id, with a `merged_from: [{source_id, source_name}]` list of
 // the sources it absorbed. Output is sorted by start time (source_id tiebreak).
 function dedupeCalendarEvents(events, options = {}) {
   if (!Array.isArray(events) || events.length < 2) {
@@ -94,8 +103,7 @@ function dedupeCalendarEvents(events, options = {}) {
     }
 
     cluster.sourceIds.add(event.source_id);
-    // Deterministic survivor: lowest source_id wins.
-    if (event.source_id < cluster.survivor.source_id) {
+    if (isBetterSurvivor(event, cluster.survivor)) {
       cluster.absorbed.push(cluster.survivor);
       cluster.survivor = event;
     } else {

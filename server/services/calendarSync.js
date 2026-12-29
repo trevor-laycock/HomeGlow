@@ -41,6 +41,9 @@ function householdDateKey(value) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 }
 
+// How long a change waits for a sync that is already running.
+const SYNC_WAIT_LIMIT_MS = 30000;
+
 // More than any two zones differ (UTC-12 to UTC+14).
 const ALL_DAY_RANGE_SLACK_MS = 2 * 24 * 60 * 60 * 1000;
 
@@ -182,6 +185,17 @@ class CalendarSyncService {
     } finally {
       this.isSyncing.set(sourceId, false);
     }
+  }
+
+  // Syncs a source whose events were just changed from a display. A sync that
+  // was already running may have read the calendar before the change, so this
+  // waits for it to finish and then syncs again.
+  async syncAfterChange(sourceId) {
+    const giveUpAt = Date.now() + SYNC_WAIT_LIMIT_MS;
+    while (this.isSyncing.get(sourceId) && Date.now() < giveUpAt) {
+      await new Promise((resolve) => { setTimeout(resolve, 100); });
+    }
+    return this.syncSource(sourceId);
   }
 
   // Touches only the status columns. INSERT OR REPLACE replaced the whole row,

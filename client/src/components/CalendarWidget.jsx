@@ -297,6 +297,7 @@ const CalendarWidget = ({
   const [appleDiscoveryCredentials, setAppleDiscoveryCredentials] = useState({ appleId: '', appPassword: '' });
   const [googleAccountConnected, setGoogleAccountConnected] = useState(false);
   const [eventDialog, setEventDialog] = useState({ open: false, mode: 'create', event: null, sourceId: '' });
+  const [repeatingEventToDelete, setRepeatingEventToDelete] = useState(null);
 
   // Control Limits (issue #166): two gates, not one switch per button. The
   // settings gear fronts calendars, sync and display options; the event editor
@@ -311,10 +312,10 @@ const CalendarWidget = ({
     }
     if (hideEditEvents) {
       setEventDialog((prev) => (prev.open ? { open: false, mode: 'create', event: null, sourceId: '' } : prev));
+      setRepeatingEventToDelete(null);
     }
   }, [hideCalendarSettings, hideEditEvents]);
   const [eventForm, setEventForm] = useState({ title: '', description: '', location: '', all_day: false, start: '', end: '', color_id: '', ...getRepeatForm(null) });
-  const [repeatingEventToDelete, setRepeatingEventToDelete] = useState(null);
   const [eventSaving, setEventSaving] = useState(false);
   const [eventError, setEventError] = useState('');
   const [syncStatus, setSyncStatus] = useState({});

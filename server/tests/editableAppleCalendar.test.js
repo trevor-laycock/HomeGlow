@@ -115,6 +115,13 @@ test('one unreadable event does not hide the rest', async (t) => {
   assert.deepEqual(await titles(), ['Dentist']);
 });
 
+test('an empty calendar is fine, but a subscribed one is refused', async (t) => {
+  const { server, account, titles } = await withCalendar(t);
+  assert.deepEqual(await titles(), []);
+  server.makeSubscribed();
+  await assert.rejects(titles(), /only subscribe/);
+});
+
 test('a wrong password gives a clear message', async (t) => {
   const { account } = await withCalendar(t);
   await assert.rejects(

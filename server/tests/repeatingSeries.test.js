@@ -154,6 +154,9 @@ test('a custom repeat is kept when only the title or time changes, but not moved
   const edited = editAllDates(custom, occurrenceOf(custom, 0), timed('Gym', '03-02', '10:00', '11:00', { repeat: 'custom', repeat_until: '2027-03-11' }));
   assert.deepEqual(starts(edited), ['3/2 10:00', '3/4 10:00', '3/9 10:00', '3/11 10:00']);
   assert.throws(() => editAllDates(custom, occurrenceOf(custom, 0), timed('Gym', '03-03', '09:00', '10:00')), { status: 422 });
+
+  const weekly = editAllDates(custom, occurrenceOf(custom, 0), timed('Gym', '03-03', '09:00', '10:00', { repeat: 'weekly', repeat_until: '2027-03-17' }));
+  assert.deepEqual(starts(weekly), ['3/3 9:00', '3/10 9:00', '3/17 9:00'], 'choosing a new pattern allows it');
 });
 
 test('impossible or unsafe changes are refused', () => {

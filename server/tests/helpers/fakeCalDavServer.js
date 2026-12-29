@@ -7,6 +7,7 @@ const CALENDAR_PATH = '/home/calendar/';
 
 async function startFakeCalDavServer({ password = 'app-password' } = {}) {
   const files = new Map(); // path -> { text, version }
+  let isSubscribed = false;
   let nextVersion = 1;
 
   const store = (path, text) => files.set(path, { text, version: `"v${nextVersion++}"` });
@@ -23,11 +24,20 @@ async function startFakeCalDavServer({ password = 'app-password' } = {}) {
     return `<multistatus xmlns="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">${responses.join('')}</multistatus>`;
   }
 
+  function describeCalendar() {
+    const type = isSubscribed ? '<CS:subscribed/>' : '<collection/>';
+    return `<multistatus xmlns="DAV:" xmlns:CS="http://calendarserver.org/ns/"><response>
+      <href>${CALENDAR_PATH}</href>
+      <propstat><prop><resourcetype>${type}</resourcetype></prop></propstat>
+    </response></multistatus>`;
+  }
+
   // Returns [status, body, headers].
   function handle(method, path, headers, body) {
     const expected = `Basic ${Buffer.from(`me@icloud.com:${password}`).toString('base64')}`;
     if (headers.authorization !== expected) return [401];
     if (method === 'REPORT') return [207, listFiles()];
+    if (method === 'PROPFIND') return [207, describeCalendar()];
 
     const file = files.get(path);
     if (headers['if-none-match'] === '*' && file) return [412];
@@ -62,6 +72,7 @@ async function startFakeCalDavServer({ password = 'app-password' } = {}) {
     files,
     // Adds or replaces a file, as if it were changed on a phone.
     putFromPhone: (name, text) => store(`${CALENDAR_PATH}${name}.ics`, text),
+    makeSubscribed: () => { isSubscribed = true; },
     read: (name) => files.get(`${CALENDAR_PATH}${name}.ics`)?.text,
     stop: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }),
   };

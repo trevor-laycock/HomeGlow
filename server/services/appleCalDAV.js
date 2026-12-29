@@ -513,6 +513,7 @@ module.exports = {
   fetchCalendarEvents,
   // Shared with the editable iCloud calendar (editableAppleCalendar.js).
   buildAuthHeader,
+  describeCollection,
   parseMultistatusResponses,
   findProp,
   nodeText,

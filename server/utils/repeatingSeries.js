@@ -23,6 +23,7 @@ function editAllDates(icsText, occurrence, details) {
   const file = openSeries(icsText);
   const { mainEvent } = file;
   const opened = findOccurrence(file, occurrence);
+  const oldStart = mainEvent.startDate;
 
   const oldRepeat = describeRepeat(mainEvent);
   const repeat = details.repeat || oldRepeat.repeat;
@@ -38,17 +39,19 @@ function editAllDates(icsText, occurrence, details) {
 
   // Changes to single dates belong to the old pattern, so they can't be
   // carried over to a new one.
-  if (repeat !== oldRepeat.repeat) forgetSingleDateChanges(file);
+  const hasNewPattern = repeat !== oldRepeat.repeat;
+  if (hasNewPattern) forgetSingleDateChanges(file);
 
   const switchesAllDay = Boolean(details.all_day) !== mainEvent.startDate.isDate;
   if (switchesAllDay) {
     switchAllDay(file, opened, details);
   } else {
-    moveSeries(file, opened, details, oldRepeat);
+    moveSeries(file, opened, details);
+    if (!hasNewPattern) moveRule(mainEvent, oldStart, oldRepeat);
   }
   applyTexts(mainEvent, details);
 
-  if (repeat !== oldRepeat.repeat || until !== oldRepeat.until || switchesAllDay) {
+  if (hasNewPattern || until !== oldRepeat.until || switchesAllDay) {
     setRepeat(mainEvent, repeat, until);
     forgetSingleDateChanges(file, (date) => isAfterLastDate(date, mainEvent));
   }
@@ -58,14 +61,13 @@ function editAllDates(icsText, occurrence, details) {
   return newText;
 }
 
-function moveSeries(file, opened, details, oldRepeat) {
+function moveSeries(file, opened, details) {
   const { mainEvent, changedDates } = file;
   const newTimes = readNewTimes(mainEvent, details);
   const startShift = newTimes.start.subtractDate(opened.startDate);
   const endShift = newTimes.end.subtractDate(opened.endDate);
 
-  const oldStart = mainEvent.startDate;
-  const oldEnd = mainEvent.endDate;
+  const { startDate: oldStart, endDate: oldEnd } = mainEvent;
   mainEvent.startDate = shifted(oldStart, startShift);
   mainEvent.endDate = shifted(oldEnd, endShift);
   if (startShift.toSeconds() === 0 && endShift.toSeconds() === 0) return;
@@ -84,8 +86,6 @@ function moveSeries(file, opened, details, oldRepeat) {
     changedDate.startDate = shifted(startDate, startShift);
     changedDate.endDate = shifted(endDate, endShift);
   }
-
-  moveRule(mainEvent, oldStart, oldRepeat);
 }
 
 // Once an event moves from Tuesday to Wednesday, "weekly, on Tuesday" is wrong

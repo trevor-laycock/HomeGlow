@@ -10,7 +10,7 @@
 
 const axios = require('axios');
 const {
-  ICLOUD_XML_MESSAGE, buildAuthHeader, parseMultistatusResponses, findProp, nodeText,
+  ICLOUD_XML_MESSAGE, buildAuthHeader, describeCollection, parseMultistatusResponses, findProp, nodeText,
 } = require('./appleCalDAV');
 const CalendarEditError = require('../utils/calendarEditError');
 const {
@@ -58,7 +58,18 @@ async function listEvents(account) {
       console.warn('Skipped an iCloud event that could not be read:', error.message);
     }
   }
+
+  if (events.length === 0) await refuseSubscribedCalendar(account);
   return events;
+}
+
+// A subscribed calendar always looks empty here, because its events are kept
+// somewhere else. Without this check it would just stay empty for no reason.
+async function refuseSubscribedCalendar({ calendarUrl, appleId, appPassword }) {
+  const { subscribed } = await describeCollection(calendarUrl, appleId, appPassword);
+  if (subscribed) {
+    throw new CalendarEditError(400, 'You only subscribe to this calendar, so it can\'t be edited. Use the type "Apple iCloud Calendar" instead.');
+  }
 }
 
 function readEventFiles(xmlBody, calendarUrl) {
