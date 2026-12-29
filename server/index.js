@@ -7399,7 +7399,7 @@ fastify.delete('/api/calendar-sources/:id/events/:eventId', async (request, repl
       const event = findAppleEventOr409(source, eventId, reply);
       if (!event) return;
       await changeAppleCalendar(source, (account) => (
-        editableAppleCalendar.deleteEvent(account, event, request.query.version)
+        editableAppleCalendar.deleteEvent(account, event, request.query.version, request.query.scope)
       ));
       return { success: true };
     }

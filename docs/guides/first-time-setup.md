@@ -259,8 +259,8 @@ wall:
 3. Enter your Apple ID and the app-specific password, select **Find
    Calendars**, pick one, and save.
 
-For a repeating event, HomeGlow changes one date at a time. To change the whole
-series, use Apple Calendar.
+Events can repeat, too. When you change or delete a repeating event, HomeGlow
+asks whether you mean only that date, later dates as well, or all dates.
 
 ### Full Google connection (two-way, ~10 minutes, later if you want it)
 

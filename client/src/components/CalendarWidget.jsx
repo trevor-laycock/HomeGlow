@@ -22,6 +22,9 @@ import {
 import MonthDayCell from './MonthDayCell.jsx';
 import ColorPickerPopover from './ColorPickerPopover.jsx';
 import EventColorPicker from './EventColorPicker.jsx';
+import EventRepeatFields from './EventRepeatFields.jsx';
+import DeleteRepeatingEventDialog from './DeleteRepeatingEventDialog.jsx';
+import { getRepeatForm, getRepeatPayload } from '../utils/eventRepeat.js';
 import { eventColorToSend } from '../utils/googleEventColors.js';
 import {
   APPLE_EDITABLE,
@@ -310,7 +313,8 @@ const CalendarWidget = ({
       setEventDialog((prev) => (prev.open ? { open: false, mode: 'create', event: null, sourceId: '' } : prev));
     }
   }, [hideCalendarSettings, hideEditEvents]);
-  const [eventForm, setEventForm] = useState({ title: '', description: '', location: '', all_day: false, start: '', end: '', color_id: '' });
+  const [eventForm, setEventForm] = useState({ title: '', description: '', location: '', all_day: false, start: '', end: '', color_id: '', ...getRepeatForm(null) });
+  const [repeatingEventToDelete, setRepeatingEventToDelete] = useState(null);
   const [eventSaving, setEventSaving] = useState(false);
   const [eventError, setEventError] = useState('');
   const [syncStatus, setSyncStatus] = useState({});
@@ -731,6 +735,8 @@ const CalendarWidget = ({
           can_edit: event.can_edit,
           version: event.version,
           is_recurring: event.is_recurring || false,
+          repeat: event.repeat,
+          repeat_until: event.repeat_until,
           // Cross-calendar dedup metadata (issue #125): which other calendars
           // this event was merged from — drives the pie dot in the day view.
           merged_from: Array.isArray(event.merged_from) ? event.merged_from : undefined
@@ -984,6 +990,7 @@ const CalendarWidget = ({
       start: start.format('YYYY-MM-DDTHH:mm'),
       end: end.format('YYYY-MM-DDTHH:mm'),
       color_id: '',
+      ...getRepeatForm(null),
     });
     setEventError('');
     setEventDialog({ open: true, mode: 'create', event: null, sourceId: editableSources[0].id });
@@ -1006,6 +1013,7 @@ const CalendarWidget = ({
       start: startStr,
       end: endStr,
       color_id: event.color_id || '',
+      ...getRepeatForm(event),
     });
     setEventError('');
     setEventDialog({ open: true, mode: 'edit', event, sourceId: event.source_id });
@@ -1042,7 +1050,10 @@ const CalendarWidget = ({
       // Only a picked or changed color is sent (#244).
       const colorId = eventColorToSend(eventDialog.mode, eventForm.color_id, eventDialog.event?.color_id);
       if (colorId !== undefined) payload.color_id = colorId;
-      if (eventDialog.event?.version) payload.version = eventDialog.event.version;
+      if (eventDialogSource?.type === APPLE_EDITABLE) {
+        payload.version = eventDialog.event?.version;
+        Object.assign(payload, getRepeatPayload(eventDialog.event, eventForm));
+      }
       if (eventDialog.mode === 'create') {
         await axios.post(`${API_BASE_URL}/api/calendar-sources/${eventDialog.sourceId}/events`, payload);
       } else {
@@ -1062,21 +1073,26 @@ const CalendarWidget = ({
     }
   };
 
-  const deleteQuestion = (event) => {
+  const askToDeleteEvent = (event) => {
+    if (!isEditableEvent(event, calendarSources)) return;
+    if (event.is_recurring) {
+      setRepeatingEventToDelete(event);
+      return;
+    }
     const source = calendarSources.find((s) => s.id === event.source_id);
-    if (source?.type !== APPLE_EDITABLE) return t('calendar:event.confirmDelete');
-    return event.is_recurring
-      ? t('calendar:event.confirmDeleteAppleDate')
-      : t('calendar:event.confirmDeleteApple');
+    const question = source?.type === APPLE_EDITABLE
+      ? t('calendar:event.confirmDeleteApple')
+      : t('calendar:event.confirmDelete');
+    if (window.confirm(question)) deleteEvent(event);
   };
 
-  const deleteEvent = async (event) => {
-    if (!isEditableEvent(event, calendarSources)) return;
-    if (!window.confirm(deleteQuestion(event))) return;
+  // `scope` says which dates of a repeating event to delete.
+  const deleteEvent = async (event, scope) => {
+    setRepeatingEventToDelete(null);
     try {
       await axios.delete(
         `${API_BASE_URL}/api/calendar-sources/${event.source_id}/events/${encodeURIComponent(event.id)}`,
-        { params: { version: event.version } },
+        { params: { version: event.version, scope } },
       );
       await fetchCalendarEvents();
       setSelectedDateEvents((prev) => prev.filter((e) => e.id !== event.id));
@@ -1906,7 +1922,7 @@ const CalendarWidget = ({
                           </IconButton>
                         </Tooltip>
                         <Tooltip title={t('calendar:widget.deleteEvent')}>
-                          <IconButton size="small" onClick={() => deleteEvent(event)}>
+                          <IconButton size="small" onClick={() => askToDeleteEvent(event)}>
                             <Delete fontSize="small" />
                           </IconButton>
                         </Tooltip>
@@ -1978,10 +1994,6 @@ const CalendarWidget = ({
           <Box sx={{ pt: 1 }}>
             {eventError && (
               <Alert severity="error" sx={{ mb: 2 }}>{eventError}</Alert>
-            )}
-
-            {eventDialog.event?.is_recurring && (
-              <Alert severity="info" sx={{ mb: 2 }}>{t('calendar:event.onlyThisDate')}</Alert>
             )}
 
             {eventDialog.mode === 'create' && editableSources.length > 1 && (
@@ -2058,6 +2070,14 @@ const CalendarWidget = ({
               />
             </Box>
 
+            {eventDialogSource?.type === APPLE_EDITABLE && (
+              <EventRepeatFields
+                event={eventDialog.event}
+                form={eventForm}
+                onChange={(changes) => setEventForm((prev) => ({ ...prev, ...changes }))}
+              />
+            )}
+
             {/* Event colors are a Google feature. */}
             {eventDialogSource?.type === 'Google' && (
               <Box sx={{ mb: 2 }}>
@@ -2094,6 +2114,12 @@ const CalendarWidget = ({
           </Button>
         </DialogActions>
       </Dialog>
+
+      <DeleteRepeatingEventDialog
+        event={repeatingEventToDelete}
+        onClose={() => setRepeatingEventToDelete(null)}
+        onDelete={deleteEvent}
+      />
 
       <Popover
         open={Boolean(settingsAnchor)}

@@ -35,9 +35,33 @@
       "graphite": "Grafito"
     },
     "confirmDelete": "¿Eliminar este evento de Google Calendar?",
-    "confirmDeleteApple": "¿Eliminar este evento de iCloud?",
-    "confirmDeleteAppleDate": "Este evento se repite. ¿Eliminar solo esta fecha de iCloud?",
-    "onlyThisDate": "Este evento se repite. Los cambios se aplican solo a esta fecha."
+    "confirmDeleteApple": "¿Eliminar este evento de iCloud?"
+  },
+  "repeat": {
+    "label": "Repetir",
+    "applyTo": "Cambiar",
+    "lastDate": "Última fecha",
+    "lastDateHelp": "Déjalo vacío para repetir siempre",
+    "scope": {
+      "one": "Solo esta fecha",
+      "later": "Esta fecha y las siguientes",
+      "all": "Todas las fechas"
+    },
+    "choice": {
+      "never": "Nunca",
+      "daily": "Cada día",
+      "weekly": "Cada semana",
+      "biweekly": "Cada 2 semanas",
+      "monthly": "Cada mes",
+      "yearly": "Cada año",
+      "custom": "Personalizado"
+    },
+    "changeWarning": "Las fechas que cambiaste o eliminaste por separado volverán al nuevo patrón.",
+    "stopWarning": {
+      "later": "Se eliminarán las fechas posteriores a esta.",
+      "all": "Solo se conservará la fecha que abriste. Las demás se eliminarán."
+    },
+    "deleteTitle": "¿Eliminar «{{title}}»?"
   },
   "sources": {
     "heading": "Fuentes de calendario",

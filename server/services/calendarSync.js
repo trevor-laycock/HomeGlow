@@ -414,12 +414,14 @@ class CalendarSyncService {
   // What the event editor needs to know about an event on an editable iCloud
   // calendar. Empty for events from every other calendar type.
   parseAppleEditInfo(rawData) {
-    const { fileUrl, version, occurrence, hasGuests } = this.parseRawData(rawData);
+    const { fileUrl, version, occurrence, hasGuests, repeat, repeatUntil } = this.parseRawData(rawData);
     if (!fileUrl) return {};
     return {
       can_edit: Boolean(version) && !hasGuests,
       version,
       is_recurring: Boolean(occurrence),
+      repeat,
+      repeat_until: repeatUntil,
     };
   }
 

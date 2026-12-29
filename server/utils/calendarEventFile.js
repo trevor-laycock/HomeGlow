@@ -8,21 +8,17 @@
 //
 // Nothing in here talks to the network. Every function takes the file's text
 // and returns either plain event objects or the new text to save.
+//
+// Changes to several dates of a repeating event are in repeatingSeries.js.
 
 const crypto = require('crypto');
 const ICAL = require('ical.js');
+const CalendarEditError = require('./calendarEditError');
+const { describeRepeat, setRepeat, addHouseholdTimeZone } = require('./repeatRule');
 
 // Stops a broken repeat rule from looping forever. High enough for an event
 // that has repeated every day for more than 50 years.
 const MAX_DATES_TO_CHECK = 20000;
-
-// A problem worth showing to the person at the display, with an HTTP status.
-class CalendarEditError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
 
 // ---------------------------------------------------------------------------
 // Reading
@@ -58,7 +54,17 @@ function matchMainEventTimeZone(changedDate, mainEvent) {
 
 // Lists every date of the file's event between two times, as HomeGlow events.
 function listEventDates(icsText, windowStart, windowEnd) {
-  const { mainEvent, changedDates } = openEventFile(icsText);
+  const file = openEventFile(icsText);
+  const repeat = file.mainEvent ? describeRepeat(file.mainEvent) : { repeat: null, until: null };
+
+  return findEventDates(file, windowStart, windowEnd).map((event) => {
+    event.raw.repeat = repeat.repeat;
+    event.raw.repeatUntil = repeat.until;
+    return event;
+  });
+}
+
+function findEventDates({ mainEvent, changedDates }, windowStart, windowEnd) {
 
   if (!mainEvent) {
     return changedDates
@@ -150,12 +156,18 @@ function buildNewEventFile(details) {
 // Changes an event. For a repeating event, only the given date changes.
 function editEventFile(icsText, occurrence, details) {
   const file = openEventFile(icsText);
-  const event = occurrence
-    ? findOrCreateChangedDate(file, occurrence)
-    : requireSingleEvent(file);
 
-  refuseIfItHasGuests(event);
-  applyDetails(event, details);
+  if (occurrence) {
+    const event = findOrCreateChangedDate(file, occurrence);
+    refuseIfItHasGuests(event);
+    // One date can't repeat by itself.
+    applyDetails(event, { ...details, repeat: undefined });
+  } else {
+    const event = requireSingleEvent(file);
+    refuseIfItHasGuests(event);
+    applyDetails(event, details);
+  }
+
   return file.calendar.toString();
 }
 
@@ -258,10 +270,20 @@ function requireKnownTimeZone(event) {
 // Writes the values from HomeGlow's event editor onto an event. Everything
 // the editor doesn't show, such as alerts, is left as it was.
 function applyDetails(event, details) {
+  const startsRepeating = Boolean(details.repeat) && details.repeat !== 'never';
+
+  const { start, end } = readNewTimes(event, details, startsRepeating);
+  event.startDate = start;
+  event.endDate = end;
+  if (startsRepeating) setRepeat(event, details.repeat, details.repeat_until);
+
+  applyTexts(event, details);
+}
+
+function applyTexts(event, details) {
   setText(event, 'summary', details.title);
   setText(event, 'location', details.location);
   setText(event, 'description', details.description);
-  setTimes(event, details);
 
   event.component.updatePropertyWithValue('dtstamp', ICAL.Time.fromJSDate(new Date(), true));
   event.sequence = (event.sequence || 0) + 1;
@@ -272,22 +294,27 @@ function setText(event, property, value) {
   else event.component.removeAllProperties(property);
 }
 
-function setTimes(event, details) {
+// The editor's start and end, in the time zone the event should be saved in.
+function readNewTimes(event, details, startsRepeating = false) {
   const { start, end } = readEditorTimes(details);
+  if (details.all_day) return { start, end };
 
-  if (details.all_day) {
-    event.startDate = start;
-    event.endDate = end;
-    return;
-  }
+  const zone = chooseTimeZone(event, startsRepeating);
+  return { start: toZone(start, zone), end: toZone(end, zone) };
+}
 
-  // Keep the event in the time zone it already uses. New events, and events
-  // that were all-day until now, are saved in UTC, which every device shows
-  // in its own local time.
+// An event stays in the time zone it already uses. Events without one are
+// saved in UTC, which every device shows in its own local time. Repeating
+// events use the household's zone, so they don't shift when the clocks change.
+function chooseTimeZone(event, startsRepeating) {
   const oldStart = event.component.hasProperty('dtstart') ? event.startDate : null;
-  const zone = oldStart && !oldStart.isDate ? oldStart.zone : ICAL.Timezone.utcTimezone;
-  event.startDate = toZone(start, zone);
-  event.endDate = toZone(end, zone);
+  const oldZone = oldStart && !oldStart.isDate ? oldStart.zone : ICAL.Timezone.utcTimezone;
+
+  const isNewTimedSeries = startsRepeating || (event.isRecurring() && oldStart.isDate);
+  const hasOwnZone = oldZone !== ICAL.Timezone.utcTimezone;
+  return isNewTimedSeries && !hasOwnZone
+    ? addHouseholdTimeZone(event.component.parent)
+    : oldZone;
 }
 
 // A "floating" time has no zone at all: 9:00 is 9:00 wherever you are.
@@ -324,9 +351,18 @@ function readDay(value) {
 }
 
 module.exports = {
-  CalendarEditError,
   listEventDates,
   buildNewEventFile,
   editEventFile,
   deleteFromEventFile,
+  // Shared with repeatingSeries.js.
+  openEventFile,
+  findOccurrence,
+  hasAnyDatesLeft,
+  addSkippedDate,
+  applyDetails,
+  applyTexts,
+  readNewTimes,
+  refuseIfItHasGuests,
+  requireKnownTimeZone,
 };

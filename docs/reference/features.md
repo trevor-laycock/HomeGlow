@@ -504,8 +504,11 @@ in `server/index.js`.
 - **Editable iCloud calendars** (type `AppleEditable`) are a separate choice from
   the read-only iCloud type. Events can be added, edited and deleted on the
   display, and changes are saved to iCloud.
-  - Every date of a repeating event is shown. Editing or deleting one changes
-    only that date; to change the whole series, use Apple Calendar.
+  - Events can repeat daily, weekly, every 2 weeks, monthly or yearly, with an
+    optional last date. A pattern made in Apple Calendar that isn't on this list
+    is shown as "Custom" and kept.
+  - A change to a repeating event, or deleting it, applies to only the opened
+    date, that date and later ones, or all dates.
   - If an event was changed on another device since the display loaded it, the
     save is refused and nothing is overwritten.
   - Events with guests can't be changed here, and subscribed calendars aren't
@@ -552,6 +555,7 @@ in `server/index.js`.
 **Code:** `CalendarWidget.jsx`, `MonthDayCell.jsx`; backend
 `services/calendarSync.js`, `services/appleCalDAV.js`,
 `services/editableAppleCalendar.js`, `utils/calendarEventFile.js`,
+`utils/repeatingSeries.js`, `utils/repeatRule.js`,
 `services/googleCalendar.js`,
 and the `calendar-sources` / `calendar-sync` / `calendar-events` routes.
 

@@ -70,6 +70,43 @@ test('deleting one date of a repeating event keeps the others', async (t) => {
   assert.deepEqual(left.map((event) => event.uid), [dates[0].uid, dates[2].uid]);
 });
 
+test('changing this and later dates makes a second series', async (t) => {
+  const { server, account, titles } = await withCalendar(t);
+  server.putFromPhone('event', icsFile('Soccer', 'RRULE:FREQ=DAILY;COUNT=4'));
+  const dates = await editableAppleCalendar.listEvents(account);
+
+  const changes = { ...details('Practice'), start: dates[2].start.toISOString(), end: dates[2].end.toISOString(), scope: 'later' };
+  await editableAppleCalendar.updateEvent(account, dates[2].raw, dates[2].raw.version, changes);
+
+  assert.deepEqual((await titles()).sort(), ['Practice', 'Practice', 'Soccer', 'Soccer']);
+  assert.equal(server.files.size, 2);
+});
+
+test('a refused split leaves nothing behind', async (t) => {
+  const { server, account, titles } = await withCalendar(t);
+  server.putFromPhone('event', icsFile('Soccer', 'RRULE:FREQ=DAILY;COUNT=4'));
+  const dates = await editableAppleCalendar.listEvents(account);
+  server.putFromPhone('event', icsFile('Phone', 'RRULE:FREQ=DAILY;COUNT=4'));
+
+  const changes = { ...details('Practice'), start: dates[2].start.toISOString(), end: dates[2].end.toISOString(), scope: 'later' };
+  await assert.rejects(editableAppleCalendar.updateEvent(account, dates[2].raw, dates[2].raw.version, changes), { status: 409 });
+  assert.deepEqual(await titles(), ['Phone', 'Phone', 'Phone', 'Phone']);
+});
+
+test('deleting later dates or all dates', async (t) => {
+  const { server, account, titles } = await withCalendar(t);
+  server.putFromPhone('event', icsFile('Soccer', 'RRULE:FREQ=DAILY;COUNT=4'));
+
+  let dates = await editableAppleCalendar.listEvents(account);
+  await assert.rejects(editableAppleCalendar.deleteEvent(account, dates[1].raw, dates[1].raw.version, 'everything'), { status: 400 });
+  await editableAppleCalendar.deleteEvent(account, dates[2].raw, dates[2].raw.version, 'later');
+  assert.equal((await titles()).length, 2);
+
+  dates = await editableAppleCalendar.listEvents(account);
+  await editableAppleCalendar.deleteEvent(account, dates[1].raw, dates[1].raw.version, 'all');
+  assert.equal(server.files.size, 0);
+});
+
 test('one unreadable event does not hide the rest', async (t) => {
   const { server, titles } = await withCalendar(t);
   t.mock.method(console, 'warn', () => {});

@@ -12,9 +12,13 @@ const axios = require('axios');
 const {
   ICLOUD_XML_MESSAGE, buildAuthHeader, parseMultistatusResponses, findProp, nodeText,
 } = require('./appleCalDAV');
+const CalendarEditError = require('../utils/calendarEditError');
 const {
-  CalendarEditError, listEventDates, buildNewEventFile, editEventFile, deleteFromEventFile,
+  listEventDates, buildNewEventFile, editEventFile, deleteFromEventFile,
 } = require('../utils/calendarEventFile');
+const {
+  editAllDates, editLaterDates, deleteLaterDates, checkCanDeleteAllDates,
+} = require('../utils/repeatingSeries');
 
 const REQUEST_TIMEOUT_MS = 30000;
 // The same range as every other calendar type: about 13 months each way.
@@ -85,31 +89,78 @@ function toCalDavTime(date) {
 
 async function createEvent(account, details) {
   const { uid, icsText } = buildNewEventFile(details);
-  const folder = account.calendarUrl.endsWith('/') ? account.calendarUrl : `${account.calendarUrl}/`;
-
-  // "If-None-Match: *" means: only if there is no such file yet.
-  await saveFile(account, `${folder}${uid}.ics`, icsText, { 'If-None-Match': '*' });
+  await saveNewFile(account, uid, icsText);
   return { id: uid };
 }
 
 // `target` is the event's remembered { fileUrl, occurrence }, and
 // `shownVersion` the version that was on screen when the person started.
+//
+// For a repeating event, `scope` says which dates to change:
+//   'one'   - only the date that was opened (the default)
+//   'later' - that date and all later ones
+//   'all'   - every date
 async function updateEvent(account, target, shownVersion, details) {
-  const icsText = await openFile(account, target.fileUrl, shownVersion);
-  const newText = editEventFile(icsText, target.occurrence, details);
-  await saveFile(account, target.fileUrl, newText, { 'If-Match': shownVersion });
+  const { fileUrl, occurrence } = target;
+  const scope = readScope(target, details.scope);
+  const icsText = await openFile(account, fileUrl, shownVersion);
+
+  if (scope === 'later') {
+    const { earlierText, laterText, laterUid } = editLaterDates(icsText, occurrence, details);
+    if (earlierText) {
+      const newFileUrl = await saveNewFile(account, laterUid, laterText);
+      await shortenOldSeries(account, fileUrl, shownVersion, earlierText, newFileUrl);
+    } else {
+      await saveFile(account, fileUrl, laterText, { 'If-Match': shownVersion });
+    }
+    return;
+  }
+
+  const newText = scope === 'all'
+    ? editAllDates(icsText, occurrence, details)
+    : editEventFile(icsText, occurrence, details);
+  await saveFile(account, fileUrl, newText, { 'If-Match': shownVersion });
 }
 
-async function deleteEvent(account, target, shownVersion) {
-  const icsText = await openFile(account, target.fileUrl, shownVersion);
-  const newText = deleteFromEventFile(icsText, target.occurrence);
+async function deleteEvent(account, target, shownVersion, requestedScope) {
+  const { fileUrl, occurrence } = target;
+  const scope = readScope(target, requestedScope);
+  const icsText = await openFile(account, fileUrl, shownVersion);
 
-  if (newText) {
-    await saveFile(account, target.fileUrl, newText, { 'If-Match': shownVersion });
+  let remainingText = null;
+  if (scope === 'one') remainingText = deleteFromEventFile(icsText, occurrence);
+  if (scope === 'later') remainingText = deleteLaterDates(icsText, occurrence);
+  if (scope === 'all') checkCanDeleteAllDates(icsText);
+
+  if (remainingText) {
+    await saveFile(account, fileUrl, remainingText, { 'If-Match': shownVersion });
   } else {
-    await send(account, { method: 'DELETE', url: target.fileUrl, headers: { 'If-Match': shownVersion } });
+    await deleteFile(account, fileUrl, { 'If-Match': shownVersion });
   }
 }
+
+function readScope({ occurrence }, scope = 'one') {
+  if (!['one', 'later', 'all'].includes(scope)) {
+    throw new CalendarEditError(400, 'Choose which dates to change.');
+  }
+  // An event that doesn't repeat only has one date.
+  return occurrence ? scope : 'one';
+}
+
+// The later dates were just saved as a new series, so no date is ever missing.
+// If the old series can't be shortened, the new one is removed again.
+async function shortenOldSeries(account, fileUrl, shownVersion, earlierText, newFileUrl) {
+  try {
+    await saveFile(account, fileUrl, earlierText, { 'If-Match': shownVersion });
+  } catch (error) {
+    await deleteFile(account, newFileUrl);
+    throw error;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Files on the calendar server
+// ---------------------------------------------------------------------------
 
 // A save without a known version could overwrite someone else's change, so it
 // stops here. Whether the version is still current is checked by iCloud itself,
@@ -120,6 +171,19 @@ async function openFile(account, fileUrl, shownVersion) {
   }
   const response = await send(account, { method: 'GET', url: fileUrl });
   return response.data;
+}
+
+// Saves a new event file and returns its address. "If-None-Match: *" means:
+// only if there is no such file yet.
+async function saveNewFile(account, uid, icsText) {
+  const folder = account.calendarUrl.endsWith('/') ? account.calendarUrl : `${account.calendarUrl}/`;
+  const fileUrl = `${folder}${uid}.ics`;
+  await saveFile(account, fileUrl, icsText, { 'If-None-Match': '*' });
+  return fileUrl;
+}
+
+async function deleteFile(account, fileUrl, onlyIf = {}) {
+  await send(account, { method: 'DELETE', url: fileUrl, headers: onlyIf });
 }
 
 async function saveFile(account, fileUrl, icsText, onlyIf) {

@@ -35,9 +35,33 @@
       "graphite": "Graphite"
     },
     "confirmDelete": "Delete this event from Google Calendar?",
-    "confirmDeleteApple": "Delete this event from iCloud?",
-    "confirmDeleteAppleDate": "This event repeats. Delete only this date from iCloud?",
-    "onlyThisDate": "This event repeats. Your changes apply only to this date."
+    "confirmDeleteApple": "Delete this event from iCloud?"
+  },
+  "repeat": {
+    "label": "Repeat",
+    "applyTo": "Change",
+    "lastDate": "Last date",
+    "lastDateHelp": "Leave empty to repeat forever",
+    "scope": {
+      "one": "Only this date",
+      "later": "This and later dates",
+      "all": "All dates"
+    },
+    "choice": {
+      "never": "Never",
+      "daily": "Every day",
+      "weekly": "Every week",
+      "biweekly": "Every 2 weeks",
+      "monthly": "Every month",
+      "yearly": "Every year",
+      "custom": "Custom"
+    },
+    "changeWarning": "Dates you changed or deleted on their own will go back to the new pattern.",
+    "stopWarning": {
+      "later": "Dates after this one will be deleted.",
+      "all": "Only the date you opened will be kept. All other dates will be deleted."
+    },
+    "deleteTitle": "Delete \"{{title}}\"?"
   },
   "sources": {
     "heading": "Calendar Sources",
